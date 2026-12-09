@@ -1,0 +1,10 @@
+# 上游接口地址，一行一个，用 # 开头是注释。
+# 目前 update.py 只体检本站 tvbox.json 里已有的 type=1 采集源并重排顺序；
+# 这个文件留作以后要把别家源合并进来时的清单。
+#
+# 示例：
+# https://example.com/api.php/provide/vod/
+#
+# 当前可直接参考的公开聚合源：
+# https://6296.kstore.vip/facat.json
+# https://raw.liucn.cc/box/m.json
