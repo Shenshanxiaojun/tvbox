@@ -1,22 +1,22 @@
-name: Refresh site health and ranking
+name: Keep the playlist healthy
 
 on:
   schedule:
     # 03:00 UTC = 11:00 Beijing time, daily
     - cron: "0 3 * * *"
   workflow_dispatch:
-  push:
-    paths:
-      - "upstream.txt"
-      - "scripts/update.py"
 
 permissions:
   contents: write
 
+concurrency:
+  group: tvbox-refresh
+  cancel-in-progress: true
+
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,7 +26,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Probe every JSON site and re-rank by measured speed
+      - name: Probe every JSON site and drop the dead ones
+        env:
+          PROBE_TIMEOUT: "10"
+          MISS_LIMIT: "3"
         run: python scripts/update.py
 
       - name: Commit if changed
@@ -37,6 +40,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "no change"
           else
-            git commit -m "auto: refresh site health and ranking"
+            git commit -m "auto: prune dead sources"
             git push
           fi
