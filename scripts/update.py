@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Health-check every JSON-API site in tvbox.json, drop dead ones, re-rank by response time.
+"""Health-check the JSON-API sites in tvbox.json and drop the dead ones.
 
-Deliberately cheap: one category-list request per site, hard timeout, no stream sampling,
-so the whole job finishes in well under a minute inside GitHub Actions.
+Sorted order is deliberately NOT recomputed here: GitHub runners sit in a US datacenter,
+so their latency numbers say nothing about how fast a site feels from mainland China.
+The ordering is curated locally (see status.baseline); this job only removes sites that
+stop responding, so the playlist stays usable over time.
 """
 import json
 import os
-import statistics
 import ssl
 import sys
 import time
@@ -23,6 +24,7 @@ CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
 TIMEOUT = float(os.environ.get("PROBE_TIMEOUT", "10"))
+MISS_LIMIT = int(os.environ.get("MISS_LIMIT", "3"))
 
 
 def idna(url):
@@ -38,7 +40,6 @@ def idna(url):
 
 
 def probe(api):
-    """single request, return (latency, class_count) or (None, 0)"""
     base = api.rstrip("/")
     url = base + ("&ac=list" if "?" in base else "?ac=list")
     t0 = time.time()
@@ -48,8 +49,7 @@ def probe(api):
             body = resp.read(400000)
         dt = time.time() - t0
         data = json.loads(body.decode("utf-8", "replace"))
-        classes = data.get("class") or []
-        return dt, len(classes)
+        return dt, len(data.get("class") or [])
     except Exception:  # noqa: BLE001
         return None, 0
 
@@ -57,35 +57,36 @@ def probe(api):
 def main():
     cfg = json.load(open(CFG, encoding="utf-8"))
     sites = cfg.get("sites") or []
-    json_sites = [s for s in sites if s.get("type") == 1]
-    keep = [s for s in sites if s.get("type") != 1]
+    misses = cfg.get("status", {}).get("misses", {})
+    alive, dropped = [], []
 
-    scored, dead = [], []
-    for s in json_sites:
+    for s in sites:
+        if s.get("type") != 1:
+            alive.append(s)
+            continue
         name = s.get("name", s.get("key"))
         lat, ncls = probe(s["api"])
         if lat is None:
-            dead.append(name)
-            print(f"DEAD  {name}")
-            continue
-        # faster is better; a site with real categories breaks ties
-        score = 100.0 / max(lat, 0.05) + ncls * 0.5
-        scored.append((score, lat, ncls, s))
-        print(f"OK    {name:<10} {lat:5.2f}s  {ncls:>3} 类  score={score:.1f}")
+            misses[name] = misses.get(name, 0) + 1
+            if misses[name] >= MISS_LIMIT:
+                dropped.append(name)
+                print(f"DROP  {name} (missed {misses[name]}x in a row)")
+            else:
+                alive.append(s)
+                print(f"miss  {name} ({misses[name]}/{MISS_LIMIT})")
+        else:
+            misses.pop(name, None)
+            alive.append(s)
+            print(f"OK    {name:<10} {lat:5.2f}s  {ncls:>3} 类")
 
-    scored.sort(key=lambda x: -x[0])
-    ordered = [x[3] for x in scored]
-
-    cfg["sites"] = ordered + keep
+    cfg["sites"] = alive
     cfg["lastUpdated"] = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    cfg["status"] = {
-        "alive": len(ordered),
-        "dead": dead,
-        "ranking": [{"name": s.get("name"), "latency": round(lat, 3), "classes": ncls}
-                    for _, lat, ncls, s in scored],
-    }
+    st = cfg.setdefault("status", {})
+    st["misses"] = misses
+    st["alive"] = sum(1 for s in alive if s.get("type") == 1)
+    st["droppedThisRun"] = dropped
     json.dump(cfg, open(CFG, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    print(f"\nwrote {CFG}: {len(ordered)} alive, {len(dead)} dead")
+    print(f"\nwrote {CFG}: {st['alive']} json sites alive, dropped {len(dropped)}")
     return 0
 
 
